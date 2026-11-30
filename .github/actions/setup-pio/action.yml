@@ -5,7 +5,7 @@ inputs:
   python-version:
     description: 'Set Python version (optional)'
     required: false
-    default: '3.9'
+    default: '3.12'  # ubuntu-latest (26.04) has no Python 3.9 anymore
 
 runs:
   using: "composite"
@@ -20,7 +20,7 @@ runs:
         key: ${{ runner.os }}-${{ inputs.python-version }}-pio
 
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ inputs.python-version }}
 

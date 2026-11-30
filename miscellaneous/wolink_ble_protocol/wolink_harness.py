@@ -151,7 +151,6 @@ def test_image(hw_type):
     line2 = f'{w} x {h}   hwType {hw_type:02X}'
     text((cx, ty), f'{model}  {name}', max(12, min(s // 11, w // 17)), BLACK)
     text((cx, ty + max(14, s // 9)), line2, max(10, s // 16), BLACK)
-    lw = d.textlength(line2, font=_font(max(10, s // 16)))
 
     # bottom: the four colours, labelled
     sw = (w - 2 * (m + c) - 20) // 4

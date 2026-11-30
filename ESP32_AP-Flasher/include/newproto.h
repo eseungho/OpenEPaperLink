@@ -57,16 +57,16 @@ uint8_t* getDataForFile(fs::File& file);
 bool loadQueueItemData(PendingItem* queueItem);
 void freeRetiredQueueItems();
 
+// Wolink/Zhsunyco family: this fork gives it all of 0xD0..0xDF (WOLINK_BLE_* in oepl-definitions.h)
+inline bool isWolinkType(const uint8_t hwType) { return (hwType & 0xF0) == 0xD0; }
+
 // BLE displays and printers: served by BLETask, never by the 802.15.4/sub-GHz radio. Data the radio holds for one only
 // times out there, and that timeout used to drop the tag's queue before BLETask had sent it.
 inline bool isBleTag(const uint8_t mac[8], const uint8_t hwType) {
     if (mac[7] == 0x13 && mac[6] == 0x37) return true;  // ATC BLE OEPL
     if ((hwType & 0xF0) == 0xB0) return true;           // Gicisky family
+    if (isWolinkType(hwType)) return true;
     switch (hwType) {
-        case WOLINK_BLE_EPD_213_BWRY:
-        case WOLINK_BLE_EPD_350_BWRY:
-        case WOLINK_BLE_EPD_750_BWRY:
-        case WOLINK_BLE_UNKNOWN:
         case NEMONIC_BLE_MIP201:
         case NEMONIC_BLE_UNKNOWN:
             return true;

@@ -676,7 +676,7 @@ void BLETask(void* parameter) {
                         }
                         tagRecord* curTag = tagRecord::findByMAC(BLE_curr_address);
                         uint8_t curHwType = (curTag != nullptr) ? curTag->hwType : 0;
-                        if (curHwType != 0 && (curHwType & 0xF0) == 0xD0) {
+                        if (isWolinkType(curHwType)) {
                             // Wolink/Zhsunyco family. The whole upload runs synchronously inside this task, so we
                             // stay in IDLE and report the result directly when wolink_upload() returns.
                             if (wolink_upload(BLE_curr_address)) {

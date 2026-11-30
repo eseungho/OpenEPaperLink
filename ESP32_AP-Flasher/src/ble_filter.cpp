@@ -71,20 +71,64 @@ uint8_t gicToOEPLtype(uint8_t gicType) {
     }
 }
 
-uint8_t wolinkToOEPLtype(uint16_t modelId, uint16_t hwVersion) {
-    // pid 0x000E is reused by multiple physical sizes; distinguish via the
-    // hw_version field at manuData[8..9] (BE) instead of pid alone:
-    //   0x0103 -> 2.13" 250x128 BWRY (e.g. WL17117F6A)
-    //   0x0201 -> 3.5"  384x184 BWRY (e.g. WL17402773)
-    //   0x0203 -> 7.5"  800x480 BWRY (e.g. WLC79007DA)
-    // Anything else with the Wolink/Zhsunyco header (manuf id 0xAABB) but an
-    // unknown (modelId, hwVersion) is reported as WOLINK_BLE_UNKNOWN so the
-    // dashboard surfaces the tag without our BLE writer trying to push the
-    // wrong-size buffer to it.
-    if (modelId == 0x000E) {
-        if (hwVersion == 0x0103) return WOLINK_BLE_EPD_213_BWRY;
-        if (hwVersion == 0x0201) return WOLINK_BLE_EPD_350_BWRY;
-        if (hwVersion == 0x0203) return WOLINK_BLE_EPD_750_BWRY;
+// Wolink/Zhsunyco BWRY panels. The tag writes what it receives straight into the panel RAM: 2 bits per pixel, 4 pixels
+// per byte, first pixel in the top bits, 00 = black, 01 = white, 10 = yellow, 11 = red. What differs between panels is
+// the order of the pixels, given here in displayed-image coordinates (x to the right, y down, as the content is drawn
+// at rotation 0, before the tagtype's rotatebuffer):
+//   columnMajor  the RAM goes column by column (portrait glass mounted sideways: one RAM line per displayed column);
+//                otherwise row by row (landscape glass)
+//   xFlip        columns, or the pixels of a row, go from the right edge to the left
+//   yFlip        rows, or the pixels of a column, go from the bottom edge up
+// What a wrong entry looks like on the panel:
+//   upside down ............................ toggle xFlip and yFlip (or set the tag's rotation to 180 degrees)
+//   mirrored left/right .................... toggle xFlip
+//   mirrored top/bottom .................... toggle yFlip
+//   comb teeth, sheared, repeated in tiles . columnMajor is wrong, or dispVer is matched to a panel of another size
+//                                            (which can also make the upload fail)
+// miscellaneous/wolink_ble_protocol/wolink_harness.py symptoms draws each case for every panel: compare a photo.
+struct WolinkPanel {
+    uint8_t hwType;
+    uint16_t dispVer;  // display driver version: manufacturer data bytes 8..9, and bytes 6..7 of the 32323032 characteristic
+    uint16_t width;    // as drawn, the same as the tagtype json
+    uint16_t height;
+    bool columnMajor;
+    bool xFlip;
+    bool yFlip;
+    const char* name;
+};
+
+static constexpr WolinkPanel wolinkPanels[] = {
+    // confirmed on hardware: 2.13" (122 of the 128 rows visible) e.g. WL17117F6A, 3.5" e.g. WL17402773,
+    // 7.5" e.g. WLC79007DA (miscellaneous/wolink_ble_protocol)
+    {WOLINK_BLE_EPD_213_BWRY, 0x0103, 250, 128, true, false, true, "2.13\""},
+    {WOLINK_BLE_EPD_350_BWRY, 0x0201, 384, 184, true, false, true, "3.5\""},
+    {WOLINK_BLE_EPD_750_BWRY, 0x0203, 800, 480, false, false, false, "7.5\""},
+    // BLE-370BWRY 3.7" e.g. WLA75002A0 and BLE-420BWRY 4.2" e.g. WLA76010B8, not yet confirmed on hardware. The
+    // 3.7" glass (81.54 x 47.04 mm) is the portrait 240x416 one, like the 2.13" and 3.5"; the 4.2" glass is landscape
+    // 400x300, like the 7.5".
+    {WOLINK_BLE_EPD_370_BWRY, 0x0403, 416, 240, true, false, true, "3.7\""},
+    {WOLINK_BLE_EPD_420_BWRY, 0x0503, 400, 300, false, false, false, "4.2\""},
+};
+
+static constexpr bool wolinkPanelLinesAreWholeBytes() {
+    for (const WolinkPanel& panel : wolinkPanels) {
+        if ((panel.columnMajor ? panel.height : panel.width) % 4 != 0) return false;
+    }
+    return true;
+}
+static_assert(wolinkPanelLinesAreWholeBytes(), "a Wolink RAM line must be a multiple of 4 pixels");
+
+static const WolinkPanel* wolinkPanelByHwType(uint8_t hwType) {
+    for (const WolinkPanel& panel : wolinkPanels) {
+        if (panel.hwType == hwType) return &panel;
+    }
+    return nullptr;
+}
+
+uint8_t wolinkToOEPLtype(uint16_t dispVer) {
+    // An unknown panel is reported as WOLINK_BLE_UNKNOWN: the dashboard shows the tag, and nothing is sent to it.
+    for (const WolinkPanel& panel : wolinkPanels) {
+        if (panel.dispVer == dispVer) return panel.hwType;
     }
     return WOLINK_BLE_UNKNOWN;
 }
@@ -261,26 +305,23 @@ bool BLE_filter_add_device(const BLE_ScanRecord& device) {
         Serial.printf(" Wolink check: len=%d head=%02X%02X (need len>=12 head=AABB)\r\n",
                       manuDatalen, manuData[0], manuData[1]);
         if (manuDatalen >= 12 && manuData[0] == 0xAA && manuData[1] == 0xBB) {
-            // Wolink/Zhsunyco BLE ESL. Raw manuf data starts with company id
-            // bytes AA BB (i.e. 0xBBAA in BLE LE encoding); some scanners and
-            // the user's original capture report it as 0xAABB byte-swapped.
-            // Wire layout for the first 12 bytes (the 10 B payload after the
-            // company id is also re-broadcast a second time so total length
-            // is typically 22):
-            //   [0..1]   company id raw bytes AA BB
-            //   [2..3]   flags
-            //   [4..5]   model/PID, big-endian (0x000E = 2.13" BWRY)
-            //   [6..7]   app version (big-endian)
-            //   [8..9]   hw version (big-endian)
-            //   [10..11] battery mV, big-endian
-            // Reference: NickWaterton/Wolink wolink_ble.py decode_data()/decode_battery().
-            Serial.printf("Wolink/Zhsunyco BLE ESL detected\r\n");
-            uint16_t modelId = (manuData[4] << 8) | manuData[5];
-            uint16_t hwVersion = (manuData[8] << 8) | manuData[9];
-            uint16_t battMv = (manuData[10] << 8) | manuData[11];
-            uint8_t hwType = wolinkToOEPLtype(modelId, hwVersion);
-            Serial.printf("Wolink modelId 0x%04X hw 0x%04X battery %u mV hwType 0x%02X\r\n",
-                          modelId, hwVersion, battMv, hwType);
+            // Wolink/Zhsunyco BLE ESL. Manufacturer data as in the vendor's "BLE Display API" (in NickWaterton/Wolink),
+            // big-endian fields:
+            //   [0..1]   company id 0xBBAA (raw bytes AA BB; some scanners show it byte-swapped as 0xAABB)
+            //   [2..3]   PID (0x3000 on every tag so far)
+            //   [4..5]   AppVer, the tag firmware (0x000E so far)
+            //   [6..7]   HwVer (0x0330 so far)
+            //   [8..9]   DispVer, the display driver: this tells the panels apart (wolinkPanels)
+            //   [10..11] battery mV
+            // The 32323032-... characteristic reads the same fields from PID on.
+            const uint16_t pid = (manuData[2] << 8) | manuData[3];
+            const uint16_t appVer = (manuData[4] << 8) | manuData[5];
+            const uint16_t hwVer = (manuData[6] << 8) | manuData[7];
+            const uint16_t dispVer = (manuData[8] << 8) | manuData[9];
+            const uint16_t battMv = (manuData[10] << 8) | manuData[11];
+            const uint8_t hwType = wolinkToOEPLtype(dispVer);
+            Serial.printf("Wolink/Zhsunyco BLE ESL: pid 0x%04X app 0x%04X hw 0x%04X disp 0x%04X battery %u mV hwType 0x%02X%s\r\n",
+                          pid, appVer, hwVer, dispVer, battMv, hwType, hwType == WOLINK_BLE_UNKNOWN ? " (unknown panel)" : "");
 
             struct espAvailDataReq theAdvData;
             memset((uint8_t*)&theAdvData, 0x00, sizeof(espAvailDataReq));
@@ -292,13 +333,15 @@ bool BLE_filter_add_device(const BLE_ScanRecord& device) {
             theAdvData.src[3] = macReversed[2];
             theAdvData.src[4] = macReversed[1];
             theAdvData.src[5] = macReversed[0];
-            theAdvData.src[6] = manuData[4];  // model byte (BE high)
-            theAdvData.src[7] = manuData[5];  // model byte (BE low)
+            // The AppVer bytes, read as a model id when this was written. They stay: they are part of the tagDB MAC of
+            // every Wolink tag, so changing them would make each one show up as a new tag.
+            theAdvData.src[6] = manuData[4];
+            theAdvData.src[7] = manuData[5];
             theAdvData.adr.batteryMv = battMv;
             theAdvData.adr.lastPacketRSSI = device.rssi;
             theAdvData.adr.lastPacketLQI = device.rssi;
             theAdvData.adr.hwType = hwType;
-            theAdvData.adr.tagSoftwareVersion = (manuData[6] << 8) | manuData[7];
+            theAdvData.adr.tagSoftwareVersion = appVer;
             theAdvData.adr.capabilities = 0x00;
             BLE_rememberAddressType(theAdvData.src, device.addrType);
             processDataReq(&theAdvData, true);
@@ -385,7 +428,7 @@ static bool BLE_isUploadFamily(const tagRecord* taginfo) {
     if (taginfo->mac[7] == 0x13 && taginfo->mac[6] == 0x37) return true;  // ATC BLE OEPL
     const uint8_t hwType = taginfo->hwType;
     if ((hwType & 0xF0) == 0xB0) return true;  // Gicisky
-    if (hwType == WOLINK_BLE_EPD_213_BWRY || hwType == WOLINK_BLE_EPD_350_BWRY || hwType == WOLINK_BLE_EPD_750_BWRY) return true;
+    if (wolinkPanelByHwType(hwType) != nullptr) return true;  // a Wolink panel we can pack for
 #ifdef HAS_NEMONIC_PRINTER
     if (hwType == NEMONIC_BLE_MIP201) return true;
 #endif
@@ -702,37 +745,10 @@ uint32_t compress_image(uint8_t address[8], uint8_t* buffer, uint32_t max_len) {
     return len_compressed;
 }
 
-// Pack the dual-bitplane source produced by makeimage into the Wolink/Zhsunyco
-// tag RAM layout. Source planes are width*byte_per_line bytes each, column-major,
-// 1 bit/pixel: plane1 (B/W) then plane2 (colour). Output is width*height/4 bytes.
-//
-// 2.13"/3.5" use the proven 2 bpp COLUMN-major layout (4 px/byte MSB-first,
-// map 00=B 01=W 10=Y 11=R) and are left untouched below.
-//
-// 7.5" 800x480 was reverse-engineered on hardware (the manufacturer renders & packs
-// server-side, so the app contains no packing reference). Confirmed: the panel reads
-// 2 bpp ROW-major. Diagnosis history, all reproduced offline by
-// miscellaneous/wolink_ble_protocol/wolink_harness.py:
-//   2bpp column-major   -> "comb teeth"/90-deg + white stipple   (scan transposed)
-//   1bpp dual-plane row -> readable but tiled 2x2, colours wrong (panel is 2bpp not 1bpp)
-//   2bpp ROW-major      -> correct                                <-- default
-// The WOLINK75_* toggles apply to the 7.5" ONLY. If the next flash is off by a single
-// global transform, change ONE, rebuild, flash:
-//   image mirrored left/right .... toggle WOLINK75_XFLIP
-//   image upside down ............ toggle WOLINK75_YFLIP
-//   red and yellow swapped ....... toggle WOLINK75_SWAP_RY
-//   comb-teeth/tiling returns .... you changed ROW_MAJOR/DUAL_PLANE; revert it
-// Returns the produced length, or 0 on failure.
-#define WOLINK75_DUAL_PLANE        0  // 0 = 2bpp (confirmed); 1 = two 1bpp planes (diagnostic only)
-#define WOLINK75_ROW_MAJOR         1  // 1 = row-major (confirmed for 800x480); 0 = column-major
-#define WOLINK75_XFLIP             1  // mirror left/right (field photo showed an L-R mirror)
-#define WOLINK75_YFLIP             0  // mirror top/bottom
-#define WOLINK75_MSB_FIRST         1  // 1 = MSB-first within byte; 0 = LSB-first
-#define WOLINK75_SWAP_RY           0  // swap red<->yellow (colour-plane interpretation)
-// dual-plane-only knobs (effective when WOLINK75_DUAL_PLANE = 1):
-#define WOLINK75_PLANE_COLOR_FIRST 0
-#define WOLINK75_INVERT_BW         1
-#define WOLINK75_INVERT_COLOR      0
+// Pack the image makeimage drew for a Wolink/Zhsunyco tag into the panel RAM layout (see wolinkPanels). The source is
+// one bit plane (black and white image) or two, each width*height/8 bytes: plane 1 has black and yellow set, plane 2
+// red and yellow. makeimage turned the drawn image by the tagtype's rotatebuffer before packing each plane line by
+// line, MSB first. Output: width*height/4 bytes. Returns the produced length, or 0 on failure.
 uint32_t pack_wolink_image(uint8_t address[8], uint8_t* buffer, uint32_t max_len) {
     PendingItem* queueItem = getQueueItem(address, BLE_curr_dataVer);
     if (queueItem == nullptr) {
@@ -747,33 +763,18 @@ uint32_t pack_wolink_image(uint8_t address[8], uint8_t* buffer, uint32_t max_len
     }
 
     tagRecord* taginfo = tagRecord::findByMAC(address);
-    uint8_t hwType = (taginfo != nullptr) ? taginfo->hwType : 0;
-    uint16_t width = 0, height = 0;
-    switch (hwType) {
-        case WOLINK_BLE_EPD_213_BWRY:
-            width = 250;
-            height = 128;
-            break;
-        case WOLINK_BLE_EPD_350_BWRY:
-            width = 384;
-            height = 184;
-            break;
-        case WOLINK_BLE_EPD_750_BWRY:
-            width = 800;
-            height = 480;
-            break;
-        default:
-            Serial.printf("Wolink pack: unsupported hwType 0x%02X, dropping the item\r\n", hwType);
-            dropQueueItem(address, BLE_curr_dataVer);
-            return 0;
+    const uint8_t hwType = (taginfo != nullptr) ? taginfo->hwType : 0;
+    const WolinkPanel* panel = wolinkPanelByHwType(hwType);
+    if (panel == nullptr) {
+        Serial.printf("Wolink pack: unsupported hwType 0x%02X, dropping the item\r\n", hwType);
+        dropQueueItem(address, BLE_curr_dataVer);
+        return 0;
     }
-    const uint32_t byte_per_line = (uint32_t)height / 8;
-    const uint32_t plane_size = (uint32_t)width * byte_per_line;
-    const uint32_t out_len = (uint32_t)width * ((uint32_t)height / 4);
-
+    const uint32_t width = panel->width;
+    const uint32_t height = panel->height;
+    const uint32_t out_len = width * height / 4;
     if (out_len > max_len) {
-        Serial.printf("Wolink pack: buffer too small (%u < %u)\r\n",
-                      (unsigned)max_len, (unsigned)out_len);
+        Serial.printf("Wolink pack: buffer too small (%u < %u)\r\n", (unsigned)max_len, (unsigned)out_len);
         return 0;
     }
     const uint8_t dataType = queueItem->pendingdata.availdatainfo.dataType;
@@ -783,8 +784,27 @@ uint32_t pack_wolink_image(uint8_t address[8], uint8_t* buffer, uint32_t max_len
         dropQueueItem(address, BLE_curr_dataVer);
         return 0;
     }
-    // makeimage writes the colour plane only when the image has red or yellow pixels: a black and white
-    // image is a single plane and has colour bit 0 everywhere.
+    // The image was drawn from the tagtype json. One that doesn't describe this panel (an old or foreign file under
+    // the same id) would end up as noise on the panel.
+    const HwType tagtype = getHwType(hwType);
+    if (tagtype.width != width || tagtype.height != height || tagtype.bpp != 2) {
+        Serial.printf("Wolink pack: /tagtypes/%02X.json is %ux%u %u bpp, the %s panel is %ux%u 2 bpp: update that file. Dropping the item\r\n",
+                      hwType, (unsigned)tagtype.width, (unsigned)tagtype.height, (unsigned)tagtype.bpp, panel->name, (unsigned)width, (unsigned)height);
+        dropQueueItem(address, BLE_curr_dataVer);
+        return 0;
+    }
+    const uint8_t rotatebuffer = tagtype.rotatebuffer % 4;
+    const uint32_t lineBits = (rotatebuffer % 2) ? height : width;  // makeimage line length
+    if (lineBits % 8 != 0) {
+        // makeimage starts a byte per pixel line, not per 8 pixels: lines that aren't whole bytes overlap
+        Serial.printf("Wolink pack: rotatebuffer %u in /tagtypes/%02X.json makes %u-pixel lines, not whole bytes. Dropping the item\r\n",
+                      rotatebuffer, hwType, (unsigned)lineBits);
+        dropQueueItem(address, BLE_curr_dataVer);
+        return 0;
+    }
+    // makeimage writes the colour plane only when the image has red or yellow pixels: a black and white image is a
+    // single plane and has colour bit 0 everywhere.
+    const uint32_t plane_size = width * height / 8;
     if (queueItem->len < plane_size) {
         Serial.printf("Wolink pack: source too small (%u < %u), dropping the item\r\n",
                       (unsigned)queueItem->len, (unsigned)plane_size);
@@ -792,85 +812,60 @@ uint32_t pack_wolink_image(uint8_t address[8], uint8_t* buffer, uint32_t max_len
         return 0;
     }
     const bool hasColor = queueItem->len >= 2 * plane_size;
+    const uint8_t* bwPlane = queueItem->data;
+    const uint8_t* colorPlane = queueItem->data + plane_size;
+    Serial.printf("Wolink pack: %s %ux%u, %s-major xflip %d yflip %d, rotatebuffer %u, %s\r\n", panel->name,
+                  (unsigned)width, (unsigned)height, panel->columnMajor ? "column" : "row", panel->xFlip, panel->yFlip,
+                  rotatebuffer, hasColor ? "colour" : "black and white");
 
-    memset(buffer, 0, out_len);
-
-    if (hwType == WOLINK_BLE_EPD_750_BWRY) {
-        // ---- 7.5" 800x480: configurable, defaults to confirmed 2 bpp ROW-major ----
-#if WOLINK75_DUAL_PLANE
-        // Diagnostic only: two 1bpp planes (B/W + colour), de-interleaved.
-        Serial.printf("Wolink 7.5\" pack: DUAL-PLANE scan=%s order=%s invBW=%d invC=%d xflip=%d yflip=%d msb=%d\r\n",
-                      WOLINK75_ROW_MAJOR ? "row" : "col", WOLINK75_PLANE_COLOR_FIRST ? "C,BW" : "BW,C",
-                      WOLINK75_INVERT_BW, WOLINK75_INVERT_COLOR, WOLINK75_XFLIP, WOLINK75_YFLIP, WOLINK75_MSB_FIRST);
-        const uint32_t out_plane = (uint32_t)width * (uint32_t)height / 8;  // one 1bpp plane
-        uint8_t* bwPlane    = WOLINK75_PLANE_COLOR_FIRST ? (buffer + out_plane) : buffer;
-        uint8_t* colorPlane = WOLINK75_PLANE_COLOR_FIRST ? buffer : (buffer + out_plane);
-        for (int x = 0; x < width; x++) {
-            int phy_x = WOLINK75_XFLIP ? (width - 1 - x) : x;
-            for (int y = 0; y < height; y++) {
-                uint32_t off = (uint32_t)x * byte_per_line + (y / 8);
-                uint8_t mask = 0x80 >> (y % 8);
-                uint8_t p1 = (queueItem->data[off] & mask) ? 1 : 0;
-                uint8_t p2 = (hasColor && (queueItem->data[off + plane_size] & mask)) ? 1 : 0;
-                uint8_t bw    = WOLINK75_INVERT_BW    ? (p1 ? 0 : 1) : p1;
-                uint8_t color = WOLINK75_INVERT_COLOR ? (p2 ? 0 : 1) : p2;
-                int phy_y = WOLINK75_YFLIP ? (height - 1 - y) : y;
-                uint32_t ob; uint8_t omask;
-                if (WOLINK75_ROW_MAJOR) {
-                    ob = (uint32_t)phy_y * ((uint32_t)width / 8) + (phy_x / 8);
-                    omask = WOLINK75_MSB_FIRST ? (0x80 >> (phy_x % 8)) : (uint8_t)(1 << (phy_x % 8));
-                } else {
-                    ob = (uint32_t)phy_x * ((uint32_t)height / 8) + (phy_y / 8);
-                    omask = WOLINK75_MSB_FIRST ? (0x80 >> (phy_y % 8)) : (uint8_t)(1 << (phy_y % 8));
-                }
-                if (bw)    bwPlane[ob]    |= omask;
-                if (color) colorPlane[ob] |= omask;
+    // Walk the RAM in order: 4 pixels make a byte, and every line is whole bytes (static_assert above).
+    const uint32_t lines = panel->columnMajor ? width : height;
+    const uint32_t lineLength = panel->columnMajor ? height : width;
+    uint8_t* out = buffer;
+    uint8_t packed = 0;
+    uint32_t pixelsInByte = 0;
+    for (uint32_t line = 0; line < lines; line++) {
+        for (uint32_t i = 0; i < lineLength; i++) {
+            // the displayed pixel that goes here
+            uint32_t x, y;
+            if (panel->columnMajor) {
+                x = panel->xFlip ? width - 1 - line : line;
+                y = panel->yFlip ? height - 1 - i : i;
+            } else {
+                y = panel->yFlip ? height - 1 - line : line;
+                x = panel->xFlip ? width - 1 - i : i;
             }
-        }
-#else
-        // Confirmed format: 2 bpp, ROW-major, 4 px/byte, map 00=B 01=W 10=Y 11=R.
-        Serial.printf("Wolink 7.5\" pack: 2BPP scan=%s xflip=%d yflip=%d msb=%d swapRY=%d\r\n",
-                      WOLINK75_ROW_MAJOR ? "row" : "col", WOLINK75_XFLIP, WOLINK75_YFLIP,
-                      WOLINK75_MSB_FIRST, WOLINK75_SWAP_RY);
-        for (int x = 0; x < width; x++) {
-            int phy_x = WOLINK75_XFLIP ? (width - 1 - x) : x;
-            for (int y = 0; y < height; y++) {
-                uint32_t off = (uint32_t)x * byte_per_line + (y / 8);
-                uint8_t mask = 0x80 >> (y % 8);
-                uint8_t p1 = (queueItem->data[off] & mask) ? 1 : 0;
-                uint8_t p2 = (hasColor && (queueItem->data[off + plane_size] & mask)) ? 1 : 0;
-                if (WOLINK75_SWAP_RY && p2) p1 ^= 1;                 // red<->yellow
-                uint8_t color = ((uint8_t)(p2 & 1) << 1) | (uint8_t)(p1 ? 0 : 1);
-                int phy_y = WOLINK75_YFLIP ? (height - 1 - y) : y;
-                uint32_t ob; int sh;
-                if (WOLINK75_ROW_MAJOR) {
-                    ob = (uint32_t)phy_y * ((uint32_t)width / 4) + (phy_x / 4);
-                    sh = WOLINK75_MSB_FIRST ? (6 - (phy_x % 4) * 2) : ((phy_x % 4) * 2);
-                } else {
-                    ob = (uint32_t)phy_x * ((uint32_t)height / 4) + (phy_y / 4);
-                    sh = WOLINK75_MSB_FIRST ? (6 - (phy_y % 4) * 2) : ((phy_y % 4) * 2);
-                }
-                buffer[ob] |= color << sh;
+            // where makeimage put it: the inverse of the turn in spr2color() at rotation 0
+            uint32_t bufX, bufY;
+            switch (rotatebuffer) {
+                case 0:
+                    bufX = x;
+                    bufY = y;
+                    break;
+                case 1:
+                    bufX = y;
+                    bufY = width - 1 - x;
+                    break;
+                case 2:
+                    bufX = width - 1 - x;
+                    bufY = height - 1 - y;
+                    break;
+                default:
+                    bufX = height - 1 - y;
+                    bufY = x;
+                    break;
             }
-        }
-#endif
-        return out_len;
-    }
-
-    // ---- 2.13"/3.5": proven 2 bpp column-major, both axes flipped (unchanged) ----
-    for (int x = 0; x < width; x++) {
-        int phy_x = (width - 1) - x;
-        for (int y = 0; y < height; y++) {
-            uint32_t off = (uint32_t)x * byte_per_line + (y / 8);
-            uint8_t mask = 0x80 >> (y % 8);
-            uint8_t p1 = (queueItem->data[off] & mask) ? 1 : 0;                 // B/W plane
-            uint8_t p2 = (hasColor && (queueItem->data[off + plane_size] & mask)) ? 1 : 0;    // color plane
-            // black (1,0)->00, white (0,0)->01, red (0,1)->11, yellow (1,1)->10.
-            uint8_t color = ((uint8_t)(p2 & 1) << 1) | (uint8_t)(p1 ? 0 : 1);
-            int phy_y = (height - 1) - y;
-            uint32_t out_byte = (uint32_t)phy_x * (height / 4) + (phy_y / 4);
-            int out_shift = 6 - (phy_y % 4) * 2;
-            buffer[out_byte] |= color << out_shift;
+            const uint32_t bitIndex = bufY * lineBits + bufX;
+            const uint8_t mask = 0x80 >> (bitIndex % 8);
+            const bool blackOrYellow = bwPlane[bitIndex / 8] & mask;
+            const bool redOrYellow = hasColor && (colorPlane[bitIndex / 8] & mask);
+            // black 00, white 01, yellow 10, red 11
+            packed = (packed << 2) | (redOrYellow ? 0x02 : 0x00) | (blackOrYellow ? 0x00 : 0x01);
+            if (++pixelsInByte == 4) {
+                *out++ = packed;
+                packed = 0;
+                pixelsInByte = 0;
+            }
         }
     }
     return out_len;

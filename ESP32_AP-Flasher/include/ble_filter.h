@@ -13,7 +13,8 @@ struct BLE_ScanRecord {
 };
 
 uint8_t gicToOEPLtype(uint8_t gicType);
-uint8_t wolinkToOEPLtype(uint16_t modelId, uint16_t hwVersion);
+// Wolink/Zhsunyco: hwType for the DispVer field of the advertisement (WOLINK_BLE_UNKNOWN for a panel not in the table)
+uint8_t wolinkToOEPLtype(uint16_t dispVer);
 bool BLE_filter_add_device(const BLE_ScanRecord& device);
 // Picks the next device to upload to (fewest tries first, see the .cpp) and counts the try.
 bool BLE_is_image_pending(uint8_t address[8]);

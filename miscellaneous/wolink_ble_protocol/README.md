@@ -58,14 +58,16 @@ the tag's fw. Bytes 4..5 stay in the tagDB MAC (bytes 6..7) so existing tags kee
 | D0 | 2.13" 250x128 (122 rows visible) | `0x0103` | WL17117F6A | columns from the left, each from the bottom | confirmed |
 | D1 | 3.5" 384x184 | `0x0201` | WL17402773 | columns from the left, each from the bottom | confirmed |
 | D2 | 7.5" 800x480 | `0x0203` | WLC79007DA | rows from the top, each from the left | confirmed |
-| D3 | 3.7" 416x240 BLE-370BWRY | `0x0403` | WLA75002A0 | columns from the left, each from the bottom | **not yet** |
+| D3 | 3.7" 416x240 BLE-370BWRY | `0x0403` | WLA75002A0 | columns from the left, each from the **top** | size and order confirmed; top-down from the v2.5.0 test, to re-check |
 | D4 | 4.2" 400x300 BLE-420BWRY | `0x0503` | WLA76010B8 | rows from the top, each from the left | **not yet** |
 
 The table lives in `ble_filter.cpp :: wolinkPanels`; `pack_wolink_image()` packs every panel from it,
-for either rotatebuffer parity of the tagtype json. D3/D4 are chosen from the glass: the 3.7"
+for either rotatebuffer parity of the tagtype json. D3/D4 were chosen from the glass: the 3.7"
 (81.54 x 47.04 mm active area) is the portrait 240x416 glass, like the 2.13"/3.5"; the 4.2" is the
 landscape 400x300 glass, like the 7.5". Which DispVer is which size follows the tag IDs (the digit after
 `WLA7`/`WL17`/`WLC7` grows with the size: 1 = 2.13", 4 = 3.5", 5 = 3.7", 6 = 4.2", 9 = 7.5").
+On hardware (v2.5.0) the 3.7" showed the test image at full size but mirrored top/bottom: the size
+and the column order were right, and its columns run from the top, unlike the 2.13"/3.5".
 
 ### Bringing up the 3.7" and 4.2"
 1. The AP needs `/tagtypes/D3.json` and `D4.json`: they are in the LittleFS image, and the web UI

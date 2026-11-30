@@ -35,7 +35,7 @@ PANELS = {
     0xD0: ('2.13"', 'Wolink BWRY', 250, 128, True, False, True, 0x0103, True),
     0xD1: ('3.5"', 'Wolink BWRY', 384, 184, True, False, True, 0x0201, True),
     0xD2: ('7.5"', 'Wolink BWRY', 800, 480, False, False, False, 0x0203, True),
-    0xD3: ('3.7"', 'BLE-370BWRY', 416, 240, True, False, True, 0x0403, False),
+    0xD3: ('3.7"', 'BLE-370BWRY', 416, 240, True, False, False, 0x0403, False),
     0xD4: ('4.2"', 'BLE-420BWRY', 400, 300, False, False, False, 0x0503, False),
 }
 CODE = {BLACK: 0, WHITE: 1, YELLOW: 2, RED: 3}

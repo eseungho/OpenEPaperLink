@@ -73,10 +73,13 @@
 #define GICI_BLE_EPD_29_BWRY 0xBC
 #define GICI_BLE_UNKNOWN 0xBF
 
-// Wolink / Zhsunyco BLE ESL family (0xDx range)
+// Wolink / Zhsunyco BLE ESL family (0xDx range; the panel is told apart by the
+// DispVer field of the advertisement, see wolinkPanels in ble_filter.cpp)
 #define WOLINK_BLE_EPD_213_BWRY 0xD0
 #define WOLINK_BLE_EPD_350_BWRY 0xD1
 #define WOLINK_BLE_EPD_750_BWRY 0xD2
+#define WOLINK_BLE_EPD_370_BWRY 0xD3
+#define WOLINK_BLE_EPD_420_BWRY 0xD4
 #define WOLINK_BLE_UNKNOWN      0xDF
 
 // Nemonic BLE label printer family (0xE6-0xEF range, picked to avoid the

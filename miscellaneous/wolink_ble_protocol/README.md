@@ -36,6 +36,49 @@ Vendor UUIDs are ASCII strings stored little-endian, so the bytes read reversed 
 | `35323032-…` (2025) | **Battery / info** | **no** |
 | `3e3d1158-5656-4217-b715-266f37eb5000` | second service (OTA/`UpgradeService`, `OTA_ERROR`) | no |
 
+## Advertisement and panel identification
+The vendor's own "BLE Display API" (PDF in `NickWaterton/Wolink`) gives the manufacturer data
+(big-endian fields), and the `32323032-…` characteristic returns the same fields from PID on:
+
+| bytes | field | seen |
+|---|---|---|
+| 0..1 | company id `0xBBAA` (raw `AA BB`) | |
+| 2..3 | PID | `0x3000` on every tag |
+| 4..5 | AppVer (tag firmware) | `0x000E` |
+| 6..7 | HwVer | `0x0330` |
+| 8..9 | **DispVer** (display driver) | tells the panels apart |
+| 10..11 | battery mV | |
+
+The first OEPL support read bytes 4..5 as a model id and required `0x000E`; that is the firmware
+version, so the type now comes from DispVer alone (`wolinkToOEPLtype()`), and the AP shows AppVer as
+the tag's fw. Bytes 4..5 stay in the tagDB MAC (bytes 6..7) so existing tags keep their identity.
+
+| hwType | panel | DispVer | example | RAM order (displayed image) | hardware |
+|---|---|---|---|---|---|
+| D0 | 2.13" 250x128 (122 rows visible) | `0x0103` | WL17117F6A | columns from the left, each from the bottom | confirmed |
+| D1 | 3.5" 384x184 | `0x0201` | WL17402773 | columns from the left, each from the bottom | confirmed |
+| D2 | 7.5" 800x480 | `0x0203` | WLC79007DA | rows from the top, each from the left | confirmed |
+| D3 | 3.7" 416x240 BLE-370BWRY | `0x0403` | WLA75002A0 | columns from the left, each from the bottom | **not yet** |
+| D4 | 4.2" 400x300 BLE-420BWRY | `0x0503` | WLA76010B8 | rows from the top, each from the left | **not yet** |
+
+The table lives in `ble_filter.cpp :: wolinkPanels`; `pack_wolink_image()` packs every panel from it,
+for either rotatebuffer parity of the tagtype json. D3/D4 are chosen from the glass: the 3.7"
+(81.54 x 47.04 mm active area) is the portrait 240x416 glass, like the 2.13"/3.5"; the 4.2" is the
+landscape 400x300 glass, like the 7.5". Which DispVer is which size follows the tag IDs (the digit after
+`WLA7`/`WL17`/`WLC7` grows with the size: 1 = 2.13", 4 = 3.5", 5 = 3.7", 6 = 4.2", 9 = 7.5").
+
+### Bringing up the 3.7" and 4.2"
+1. The AP needs `/tagtypes/D3.json` and `D4.json`: they are in the LittleFS image, and the web UI
+   downloads a missing one from `resources/tagtypes` on the repo's **master** branch. Before this is on
+   master, upload the two files from `ESP32_AP-Flasher/data/tagtypes` with the file editor (`/edit`).
+2. Upload `testimages/wolink_test_416x240_D3.jpg` / `wolink_test_400x300_D4.jpg` with `/edit` and give
+   the tag the "Static image" content with that file and dithering **off**.
+3. Compare the panel with `testimages/wolink_symptoms_*.png` (made by `wolink_harness.py symptoms`):
+   each case names the entry of `wolinkPanels` to change. Upside down can also be fixed per tag with
+   the rotation setting. The "dispVer swapped" case (the other new panel's image, which may also fail
+   to upload) means the two `dispVer` values belong the other way round.
+4. Once right, set the panel's "confirmed" in the table comments and in `PANELS` in the harness.
+
 ## Authentication — CONFIRMED, key matches OEPL
 `tools.dart :: genBleSecret` builds the 16-byte key **inline** (as Dart smi immediates, value =
 `imm >> 1`) then `Key()/IV()/AES()` (`encrypt` pkg), AES-128-**CBC**, zero IV:
@@ -82,9 +125,10 @@ and maps the two planes to the top/bottom screen halves → four tiles with the 
 as 2-bit colour codes.
 
 **Fix (shipped):** `ble_filter.cpp :: pack_wolink_image()` packs the 7.5" as **2 bpp row-major**
-(`WOLINK75_DUAL_PLANE=0, ROW_MAJOR=1, XFLIP=1`). Output stays 96000 B so `wolink_upload()` framing is
-unchanged; the 2.13"/3.5" column-major path is untouched. Any residual single global transform
-(mirror / upside-down / red↔yellow) is one `WOLINK75_*` toggle — see the in-code symptom guide.
+(then `WOLINK75_DUAL_PLANE=0, ROW_MAJOR=1, XFLIP=1`; the XFLIP only undid makeimage's rotatebuffer=1
+turn). Output stays 96000 B so `wolink_upload()` framing is unchanged. Since the 3.7"/4.2" support the
+toggles are the 7.5" row of `wolinkPanels` (row-major, no flips in displayed-image coordinates), and the
+output is byte-identical to the toggled code for the 2.13", 3.5" and 7.5".
 
 Secondary (not implicated by the observed symptoms): the cloud may **zlib-compress** large panels
 (`DECOMPRESS_ERROR`) and the commit frame carries **CRC-16/MODBUS** — last resort only.

@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include <FS.h>
 
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +18,8 @@
 std::vector<tagRecord*> tagDB;
 std::unordered_map<std::string, varStruct> varDB;
 std::unordered_map<int, HwType> hwdata = {};
+// getHwType() runs in the content task and in BLETask (Wolink packing); a cache miss inserts into hwdata
+static std::mutex hwdataMutex;
 
 Config config;
 
@@ -432,6 +435,7 @@ void saveAPconfig() {
 }
 
 HwType getHwType(const uint8_t id) {
+    std::lock_guard<std::mutex> lock(hwdataMutex);
     auto it = hwdata.find(id);
     if (it != hwdata.end()) {
         return it->second;

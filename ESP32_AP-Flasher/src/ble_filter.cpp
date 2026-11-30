@@ -103,10 +103,10 @@ static constexpr WolinkPanel wolinkPanels[] = {
     {WOLINK_BLE_EPD_213_BWRY, 0x0103, 250, 128, true, false, true, "2.13\""},
     {WOLINK_BLE_EPD_350_BWRY, 0x0201, 384, 184, true, false, true, "3.5\""},
     {WOLINK_BLE_EPD_750_BWRY, 0x0203, 800, 480, false, false, false, "7.5\""},
-    // BLE-370BWRY 3.7" e.g. WLA75002A0 and BLE-420BWRY 4.2" e.g. WLA76010B8, not yet confirmed on hardware. The
-    // 3.7" glass (81.54 x 47.04 mm) is the portrait 240x416 one, like the 2.13" and 3.5"; the 4.2" glass is landscape
-    // 400x300, like the 7.5".
-    {WOLINK_BLE_EPD_370_BWRY, 0x0403, 416, 240, true, false, true, "3.7\""},
+    // BLE-370BWRY 3.7" e.g. WLA75002A0: size and column order confirmed on hardware (v2.5.0). Unlike the 2.13" and
+    // 3.5" its columns run from the top: with yFlip the test image came out mirrored top/bottom.
+    {WOLINK_BLE_EPD_370_BWRY, 0x0403, 416, 240, true, false, false, "3.7\""},
+    // BLE-420BWRY 4.2" e.g. WLA76010B8, not yet confirmed on hardware: the landscape 400x300 glass, like the 7.5"
     {WOLINK_BLE_EPD_420_BWRY, 0x0503, 400, 300, false, false, false, "4.2\""},
 };
 
